@@ -90,7 +90,7 @@ describe("getCompatibleSettings", () => {
       model: "gemini-3.7-flash",
     });
 
-    expect(settings.transcriptionModel).toBe("gemini-3.5-transcribe");
+    expect(settings.transcriptionModel).toBe("gemini-transcribe-1");
     expect(settings.transcriptionMode).toBe("verbatim");
     expect(settings.speakerDiarization).toBe(false);
     expect(settings.wordTimestamps).toBe(false);
@@ -121,7 +121,7 @@ describe("getCompatibleSettings", () => {
         transcriptionModel,
       });
 
-      expect(settings.transcriptionModel).toBe("gemini-3.5-transcribe");
+      expect(settings.transcriptionModel).toBe("gemini-transcribe-1");
       expect(shouldSave).toBe(true);
     }
   });

@@ -43,7 +43,8 @@ describe("DEFAULT_SETTINGS", () => {
 
 describe("transcription model", () => {
   it("transcribes with the dedicated model on the API's defaults", () => {
-    expect(DEFAULT_SETTINGS.transcriptionModel).toBe("gemini-3.5-transcribe");
+    expect(DEFAULT_SETTINGS.transcriptionModel).toBe("gemini-transcribe-1");
+    expect(TRANSCRIPTION_MODELS).toContain("gemini-3.5-transcribe");
     expect(TRANSCRIPTION_MODELS).toContain(DEFAULT_SETTINGS.transcriptionModel);
     expect(DEFAULT_SETTINGS.transcriptionMode).toBe("verbatim");
     expect(DEFAULT_SETTINGS.speakerDiarization).toBe(false);

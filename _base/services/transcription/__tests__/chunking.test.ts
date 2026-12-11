@@ -159,6 +159,41 @@ describe("computeSpeechAwareChunkPlan", () => {
   const sent = (plan: PlannedChunk[]) => plan.filter((c) => !c.skipped);
   const skipped = (plan: PlannedChunk[]) => plan.filter((c) => c.skipped);
 
+  it("keeps every chunk within the limit when the tail is not folded", () => {
+    // 31 minutes of speech: with folding, the 1-minute tail would stretch
+    // the last 15-minute chunk past the limit.
+    const plan = computeSpeechAwareChunkPlan({
+      totalMs: 31 * M,
+      islands: [{ startMs: 0, endMs: 31 * M }],
+      chunkDurationMs: 15 * M,
+      overlapMs: 1500,
+      minTailMs: 0,
+    });
+    expect(sent(plan).length).toBe(3);
+    for (const chunk of sent(plan)) {
+      expect(chunk.endMs - chunk.startMs).toBeLessThanOrEqual(15 * M);
+    }
+  });
+
+  it("sends each island whole and still skips the silence between them", () => {
+    const plan = computeSpeechAwareChunkPlan({
+      totalMs: 120 * M,
+      islands: [
+        { startMs: 0, endMs: 50 * M },
+        { startMs: 70 * M, endMs: 120 * M },
+      ],
+      chunkDurationMs: 8 * 60 * M,
+      overlapMs: 1500,
+    });
+    expect(sent(plan)).toEqual([
+      { startMs: 0, endMs: 50 * M, skipped: false },
+      { startMs: 70 * M, endMs: 120 * M, skipped: false },
+    ]);
+    expect(skipped(plan)).toEqual([
+      { startMs: 50 * M, endMs: 70 * M, skipped: true },
+    ]);
+  });
+
   it("falls back to the whole file when no speech was detected", () => {
     // Skipping everything on a failed analysis would lose the recording
     const plan = computeSpeechAwareChunkPlan({

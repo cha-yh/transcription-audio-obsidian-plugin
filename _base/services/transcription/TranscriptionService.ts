@@ -359,7 +359,10 @@ export class TranscriptionService {
     offsetMs: number,
     abortSignal?: AbortSignal
   ): Promise<{ text: string; usage: TranscriptionUsage }> {
-    const generationConfig = buildTranscriptionGenerationConfig(options);
+    const generationConfig = buildTranscriptionGenerationConfig(
+      options,
+      model
+    );
 
     const response = await this.fetchWithTimeoutAndCancel(
       INTERACTIONS_ENDPOINT,
@@ -397,7 +400,7 @@ export class TranscriptionService {
     }
 
     const payload = await response.json();
-    const effective = effectiveTranscriptionOptions(options);
+    const effective = effectiveTranscriptionOptions(options, model);
     const words =
       effective.speakerDiarization || effective.wordTimestamps
         ? extractTranscribedWords(payload)

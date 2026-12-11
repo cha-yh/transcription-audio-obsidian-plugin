@@ -1,8 +1,11 @@
 import { describe, it, expect } from "vitest";
 import {
   TranscriptionOptions,
+  allowsCustomVocabulary,
   buildTranscriptionGenerationConfig,
+  chunkingPlanFor,
   effectiveTranscriptionOptions,
+  splitsForSpeakerLabels,
   extractTranscribedWords,
   formatTimestamp,
   formatTranscribedWords,
@@ -16,9 +19,13 @@ const defaults: TranscriptionOptions = {
   languageCodes: "",
 };
 
+const PREVIOUS = "gemini-3.5-transcribe";
+const CURRENT = "gemini-transcribe-1";
+const MINUTE = 60 * 1000;
+
 describe("buildTranscriptionGenerationConfig", () => {
   it("leaves the config out when every option is at the API default", () => {
-    expect(buildTranscriptionGenerationConfig(defaults)).toBeUndefined();
+    expect(buildTranscriptionGenerationConfig(defaults, CURRENT)).toBeUndefined();
   });
 
   it("sends speakers and timestamps under a verbatim mode object", () => {
@@ -27,7 +34,7 @@ describe("buildTranscriptionGenerationConfig", () => {
         ...defaults,
         speakerDiarization: true,
         wordTimestamps: true,
-      })
+      }, CURRENT)
     ).toEqual({
       transcription_config: {
         mode: {
@@ -46,7 +53,7 @@ describe("buildTranscriptionGenerationConfig", () => {
         transcriptionMode: "smart",
         customVocabulary: "Obsidian\n\n  Gemini \nObsidian",
         languageCodes: "ko-KR, en-US",
-      })
+      }, CURRENT)
     ).toEqual({
       transcription_config: {
         language_codes: ["ko-KR", "en-US"],
@@ -65,7 +72,7 @@ describe("effectiveTranscriptionOptions", () => {
       speakerDiarization: true,
       wordTimestamps: true,
       customVocabulary: "Obsidian",
-    });
+    }, PREVIOUS);
 
     expect(effective.speakerDiarization).toBe(false);
     expect(effective.wordTimestamps).toBe(false);
@@ -73,16 +80,37 @@ describe("effectiveTranscriptionOptions", () => {
     expect(effective.customVocabulary).toEqual(["Obsidian"]);
   });
 
-  it("drops the vocabulary while speakers or timestamps are on", () => {
+  it("drops the vocabulary with speakers or timestamps on gemini-3.5-transcribe", () => {
     for (const option of ["speakerDiarization", "wordTimestamps"] as const) {
       expect(
         effectiveTranscriptionOptions({
           ...defaults,
           [option]: true,
           customVocabulary: "Obsidian",
-        }).customVocabulary
+        }, PREVIOUS).customVocabulary
       ).toEqual([]);
     }
+  });
+
+  it("keeps the vocabulary with speakers and timestamps on gemini-transcribe-1", () => {
+    expect(
+      effectiveTranscriptionOptions({
+        ...defaults,
+        speakerDiarization: true,
+        wordTimestamps: true,
+        customVocabulary: "Obsidian",
+      }, CURRENT).customVocabulary
+    ).toEqual(["Obsidian"]);
+  });
+
+  it("holds an unknown model to the gemini-3.5-transcribe rules", () => {
+    expect(
+      effectiveTranscriptionOptions({
+        ...defaults,
+        speakerDiarization: true,
+        customVocabulary: "Obsidian",
+      }, "retired-transcribe").customVocabulary
+    ).toEqual([]);
   });
 
   it("caps the vocabulary at the API's limit", () => {
@@ -91,8 +119,68 @@ describe("effectiveTranscriptionOptions", () => {
       effectiveTranscriptionOptions({
         ...defaults,
         customVocabulary: terms.join("\n"),
-      }).customVocabulary
+      }, CURRENT).customVocabulary
     ).toHaveLength(1000);
+  });
+});
+
+describe("allowsCustomVocabulary", () => {
+  it("is blocked only by speakers or timestamps on gemini-3.5-transcribe", () => {
+    const labels = { ...defaults, speakerDiarization: true };
+    expect(allowsCustomVocabulary(PREVIOUS, labels)).toBe(false);
+    expect(allowsCustomVocabulary(PREVIOUS, { ...labels, transcriptionMode: "smart" })).toBe(true);
+    expect(allowsCustomVocabulary(PREVIOUS, defaults)).toBe(true);
+    expect(allowsCustomVocabulary(CURRENT, labels)).toBe(true);
+  });
+});
+
+describe("splitsForSpeakerLabels", () => {
+  it("is true only for the model that labels 15 minutes at a time", () => {
+    expect(splitsForSpeakerLabels(CURRENT)).toBe(true);
+    expect(splitsForSpeakerLabels(PREVIOUS)).toBe(false);
+  });
+});
+
+describe("chunkingPlanFor", () => {
+  it("keeps 20-minute chunks past 30 minutes on gemini-3.5-transcribe", () => {
+    for (const options of [defaults, { ...defaults, speakerDiarization: true }]) {
+      expect(chunkingPlanFor(PREVIOUS, options)).toEqual({
+        thresholdMs: 30 * MINUTE,
+        chunkDurationMs: 20 * MINUTE,
+      });
+    }
+  });
+
+  it("plans past 30 minutes on gemini-transcribe-1 but sends each island whole", () => {
+    expect(chunkingPlanFor(CURRENT, defaults)).toEqual({
+      thresholdMs: 30 * MINUTE,
+      chunkDurationMs: 8 * 60 * MINUTE,
+    });
+    // Timestamps alone do not shorten the request on this model
+    expect(chunkingPlanFor(CURRENT, { ...defaults, wordTimestamps: true })).toEqual({
+      thresholdMs: 30 * MINUTE,
+      chunkDurationMs: 8 * 60 * MINUTE,
+    });
+  });
+
+  it("cuts into hard 15-minute chunks when gemini-transcribe-1 labels speakers", () => {
+    expect(
+      chunkingPlanFor(CURRENT, { ...defaults, speakerDiarization: true })
+    ).toEqual({
+      thresholdMs: 15 * MINUTE,
+      chunkDurationMs: 15 * MINUTE,
+      minTailMs: 0,
+    });
+  });
+
+  it("ignores speaker labels that smart mode drops", () => {
+    expect(
+      chunkingPlanFor(CURRENT, {
+        ...defaults,
+        transcriptionMode: "smart",
+        speakerDiarization: true,
+      }).chunkDurationMs
+    ).toBe(8 * 60 * MINUTE);
   });
 });
 
