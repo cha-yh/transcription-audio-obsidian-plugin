@@ -115,7 +115,7 @@ export const DEFAULT_CATEGORIES: TranscriptionCategory[] = [
 export const DEFAULT_SETTINGS: AudioPluginSettings = {
   summarizeTranscript: true,
   model: "gemini-3.8-flash",
-  transcriptionModel: "gemini-3.5-transcribe",
+  transcriptionModel: "gemini-transcribe-1",
   transcriptionMode: "verbatim",
   speakerDiarization: false,
   wordTimestamps: false,
@@ -143,8 +143,12 @@ export const MODELS: string[] = [
 /**
  * Speech-to-text models served through the Interactions API. They return the
  * transcript as-is and cannot follow a prompt, so they only ever transcribe.
+ * The first is the default.
  */
-export const TRANSCRIPTION_MODELS: string[] = ["gemini-3.5-transcribe"];
+export const TRANSCRIPTION_MODELS: string[] = [
+  "gemini-transcribe-1",
+  "gemini-3.5-transcribe",
+];
 
 export const TRANSCRIPTION_MODES: TranscriptionMode[] = ["verbatim", "smart"];
 

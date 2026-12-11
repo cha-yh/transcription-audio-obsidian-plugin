@@ -62,6 +62,8 @@ export function computeSpeechAwareChunkPlan(params: {
   islands: ChunkRange[];
   chunkDurationMs?: number;
   overlapMs?: number;
+  /** Passed on to computeTimeBasedChunkRanges for each island. */
+  minTailMs?: number;
 }): PlannedChunk[] {
   const chunkDurationMs = params.chunkDurationMs ?? 20 * 60 * 1000;
   const overlapMs = params.overlapMs ?? 1500;
@@ -88,6 +90,7 @@ export function computeSpeechAwareChunkPlan(params: {
       totalMs: endMs - startMs,
       chunkDurationMs,
       overlapMs,
+      minTailMs: params.minTailMs,
     })) {
       plan.push({
         startMs: startMs + range.startMs,

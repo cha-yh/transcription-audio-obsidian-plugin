@@ -41,7 +41,12 @@ import {
   DEFAULT_BASIC_MODE_PROMPT,
   DEFAULT_CATEGORIES,
   MAX_CUSTOM_VOCABULARY_TERMS,
+  TRANSCRIPTION_MODELS,
 } from "_base/constants/setting";
+import {
+  allowsCustomVocabulary,
+  splitsForSpeakerLabels,
+} from "_base/services/transcription/transcriptionConfig";
 import { TranscriptionMode } from "_base/types/setting";
 import { getCompatibleSettings } from "_base/utils/settingsCompatibility";
 
@@ -296,6 +301,17 @@ export default class TranscriptionAudioPlugin extends Plugin {
     };
   }
 }
+
+/** What the Model setting says about each transcription model. */
+const TRANSCRIPTION_MODEL_DESCRIPTIONS: Record<string, string> = {
+  "gemini-transcribe-1":
+    "Recognizes 90+ languages and switches between them mid-recording. Long silences in recordings over 30 minutes are skipped, and each stretch of speech goes up whole (up to 8 hours) — unless speaker labels are on, which split it into 15-minute chunks.",
+  "gemini-3.5-transcribe":
+    "The previous model. Recognizes 85+ languages and switches between them mid-recording. Recordings over 30 minutes are split into 20-minute chunks.",
+};
+
+const SPEAKER_LABEL_CHUNKING_NOTICE =
+  "Speaker labels are on. gemini-transcribe-1 labels speakers only 15 minutes at a time, so recordings longer than 15 minutes will be split into 15-minute chunks. Labels restart in every chunk: Speaker 1 in one chunk is not necessarily Speaker 1 in the next.";
 
 class TranscriptionSettingTab extends PluginSettingTab {
   plugin: TranscriptionAudioPlugin;
@@ -630,6 +646,32 @@ class TranscriptionSettingTab extends PluginSettingTab {
     }
   }
 
+  /** Whether speaker labels are on with a model that splits for them. */
+  private splitsRecordingForSpeakers(): boolean {
+    const settings = this.plugin.settings;
+    return (
+      splitsForSpeakerLabels(settings.transcriptionModel) &&
+      settings.transcriptionMode !== "smart" &&
+      settings.speakerDiarization
+    );
+  }
+
+  /**
+   * Saves a change to the transcription settings and redraws the tab. When
+   * the change is what turns speaker labels on for a model that labels only
+   * 15 minutes at a time, it says so: the recording will be cut, and a label
+   * does not carry from one chunk to the next.
+   */
+  private async applyTranscriptionChange(change: () => void): Promise<void> {
+    const splitBefore = this.splitsRecordingForSpeakers();
+    change();
+    await this.plugin.saveSettings();
+    if (!splitBefore && this.splitsRecordingForSpeakers()) {
+      new Notice(SPEAKER_LABEL_CHUNKING_NOTICE, 10000);
+    }
+    this.display();
+  }
+
   /**
    * The options of the dedicated transcription model. An option the API
    * cannot combine with the current choice is hidden rather than greyed out,
@@ -639,8 +681,21 @@ class TranscriptionSettingTab extends PluginSettingTab {
   private displayTranscriptionSettings(containerEl: HTMLElement): void {
     const settings = this.plugin.settings;
     const smart = settings.transcriptionMode === "smart";
-    const vocabularyBlocked =
-      !smart && (settings.speakerDiarization || settings.wordTimestamps);
+    const splitsForSpeakers = splitsForSpeakerLabels(
+      settings.transcriptionModel
+    );
+    const vocabularyBlocked = !allowsCustomVocabulary(
+      settings.transcriptionModel,
+      settings
+    );
+    // Only the older model rejects a vocabulary next to labels or timestamps
+    const blocksVocabulary = !allowsCustomVocabulary(
+      settings.transcriptionModel,
+      { transcriptionMode: "verbatim", speakerDiarization: true, wordTimestamps: true }
+    );
+    const disablesVocabulary = blocksVocabulary
+      ? " Turning this on disables custom vocabulary."
+      : "";
 
     this.displaySectionHeading(
       containerEl,
@@ -651,10 +706,18 @@ class TranscriptionSettingTab extends PluginSettingTab {
     new Setting(containerEl)
       .setName("Model")
       .setDesc(
-        "Recognizes 85+ languages and switches between them mid-recording. Recordings over 30 minutes are split into 20-minute chunks."
+        TRANSCRIPTION_MODEL_DESCRIPTIONS[settings.transcriptionModel] ?? ""
       )
-      .addText((text) => {
-        text.setValue(settings.transcriptionModel).setDisabled(true);
+      .addDropdown((dropdown) => {
+        dropdown.addOptions(
+          Object.fromEntries(TRANSCRIPTION_MODELS.map((model) => [model, model]))
+        );
+        dropdown.setValue(settings.transcriptionModel);
+        dropdown.onChange((value) =>
+          this.applyTranscriptionChange(() => {
+            settings.transcriptionModel = value;
+          })
+        );
       });
 
     new Setting(containerEl)
@@ -665,11 +728,11 @@ class TranscriptionSettingTab extends PluginSettingTab {
       .addDropdown((dropdown) => {
         dropdown.addOptions({ verbatim: "Verbatim", smart: "Smart" });
         dropdown.setValue(settings.transcriptionMode);
-        dropdown.onChange(async (value) => {
-          settings.transcriptionMode = value as TranscriptionMode;
-          await this.plugin.saveSettings();
-          this.display();
-        });
+        dropdown.onChange((value) =>
+          this.applyTranscriptionChange(() => {
+            settings.transcriptionMode = value as TranscriptionMode;
+          })
+        );
       });
 
     // Smart mode rejects speaker labels and timestamps outright
@@ -677,40 +740,43 @@ class TranscriptionSettingTab extends PluginSettingTab {
       new Setting(containerEl)
         .setName("Speaker labels")
         .setDesc(
-          "Starts a new paragraph for each speaker and labels it (up to 8 speakers; 3 or more is experimental). Labels restart in every chunk of a long recording, so Speaker 1 may change between chunks. Limits each request to 30 minutes. Turning this on disables custom vocabulary."
+          splitsForSpeakers
+            ? "Starts a new paragraph for each speaker and labels it (up to 8 speakers; 3 or more is experimental). This model labels speakers only 15 minutes at a time, so a recording longer than 15 minutes is split into 15-minute chunks, and labels restart in every chunk: Speaker 1 in one chunk is not necessarily Speaker 1 in the next." +
+                disablesVocabulary
+            : "Starts a new paragraph for each speaker and labels it (up to 8 speakers; 3 or more is experimental). Labels restart in every chunk of a long recording, so Speaker 1 may change between chunks. Limits each request to 30 minutes." +
+                disablesVocabulary
         )
         .addToggle((toggle) => {
-          toggle
-            .setValue(settings.speakerDiarization)
-            .onChange(async (value) => {
+          toggle.setValue(settings.speakerDiarization).onChange((value) =>
+            this.applyTranscriptionChange(() => {
               settings.speakerDiarization = value;
-              await this.plugin.saveSettings();
-              this.display();
-            });
+            })
+          );
         });
 
       new Setting(containerEl)
         .setName("Timestamps")
         .setDesc(
-          "Starts each paragraph with its time in the recording. Limits each request to 30 minutes and may lower overall accuracy. Turning this on disables custom vocabulary."
+          (splitsForSpeakers
+            ? "Starts each paragraph with its time in the recording. May lower overall accuracy."
+            : "Starts each paragraph with its time in the recording. Limits each request to 30 minutes and may lower overall accuracy.") +
+            disablesVocabulary
         )
         .addToggle((toggle) => {
-          toggle
-            .setValue(settings.wordTimestamps)
-            .onChange(async (value) => {
+          toggle.setValue(settings.wordTimestamps).onChange((value) =>
+            this.applyTranscriptionChange(() => {
               settings.wordTimestamps = value;
-              await this.plugin.saveSettings();
-              this.display();
-            });
+            })
+          );
         });
     }
 
-    // The API rejects a vocabulary combined with labels or timestamps
+    // gemini-3.5-transcribe rejects a vocabulary combined with labels or timestamps
     if (!vocabularyBlocked) {
       new Setting(containerEl)
         .setName("Custom vocabulary")
         .setDesc(
-          `Names, product terms and jargon to recognize, one per line. Up to ${MAX_CUSTOM_VOCABULARY_TERMS.toLocaleString()} terms; works best with around 100.`
+          `Names, product terms and jargon to recognize, one per line. Up to ${MAX_CUSTOM_VOCABULARY_TERMS.toLocaleString()} terms; works best with around 100. Recognized more reliably when language hints are set.`
         )
         .addTextArea((text) => {
           text.inputEl.classList.add("transcription-audio-setting-text-area");

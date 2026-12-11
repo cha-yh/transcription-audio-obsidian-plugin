@@ -5,7 +5,7 @@ Turn your audio into structured Markdown notes inside Obsidian. This plugin dete
 ## Features
 
 - Smart audio detection from links or embeds in the active note, or transcribe an open audio file directly
-- Transcription with Google's dedicated speech-to-text model (`gemini-3.5-transcribe`), with optional speaker labels, timestamps, custom vocabulary and language hints
+- Transcription with Google's dedicated speech-to-text model (`gemini-transcribe-1`, or the previous `gemini-3.5-transcribe`), with optional speaker labels, timestamps, custom vocabulary and language hints
 - Optional summarization of the transcript with a Gemini model of your choice, with category-specific prompts, saved to its own summary file and embedded in the note
 - "Summarize transcript" command to summarize an existing transcript, from the transcript file or a note that links it
 - Long-audio transcription with speech-aware chunking and per-chunk retry
@@ -43,14 +43,18 @@ General:
 - API Key: Configure the Gemini API key to use. The deprecated plain-text API key input has been removed.
 - On older Obsidian versions, API key storage is disabled and you will see an update-required message (Obsidian 1.11.4+)
 
-Transcription — always done by Google's dedicated speech-to-text model, `gemini-3.5-transcribe`. It does not follow prompts; only these options shape the transcript:
+Transcription — always done by one of Google's dedicated speech-to-text models. They do not follow prompts; only these options shape the transcript:
 
+- Model (default: `gemini-transcribe-1`):
+  - `gemini-transcribe-1`: Recognizes 90+ languages. In a recording over 30 minutes, long silences are skipped and each stretch of speech goes up whole (up to 8 hours) instead of being cut into chunks. With speaker labels on, a recording over 15 minutes is split into 15-minute chunks.
+  - `gemini-3.5-transcribe`: The previous model. A recording over 30 minutes is split into 20-minute chunks, with long silences skipped.
+  - Settings saved by an earlier version keep `gemini-3.5-transcribe` until you pick the new model.
 - Mode (default: Verbatim): Verbatim keeps fillers, repetitions and false starts. Smart removes them and tidies punctuation and lists, but cannot be combined with speaker labels or timestamps, so those two options are hidden while Smart is selected.
-- Speaker labels (default: off): A labelled paragraph per speaker, up to 8 speakers (3 or more is experimental). Labels restart in every 20-minute chunk of a recording over 30 minutes. Turning this on disables custom vocabulary.
-- Timestamps (default: off): Each paragraph starts with its time in the recording. May lower overall accuracy. Turning this on disables custom vocabulary.
-- Custom vocabulary: Terms to recognize, one per line (up to 1,000; best around 100). Hidden while speaker labels or timestamps are on, since the API rejects the combination.
+- Speaker labels (default: off): A labelled paragraph per speaker, up to 8 speakers (3 or more is experimental). Labels restart in every chunk, so Speaker 1 in one chunk is not necessarily Speaker 1 in the next. `gemini-transcribe-1` labels speakers only 15 minutes at a time, so turning this on with it splits a recording over 15 minutes into 15-minute chunks, and the plugin says so when you turn it on. On `gemini-3.5-transcribe`, turning this on disables custom vocabulary.
+- Timestamps (default: off): Each paragraph starts with its time in the recording. May lower overall accuracy. On `gemini-3.5-transcribe`, turning this on disables custom vocabulary.
+- Custom vocabulary: Terms to recognize, one per line (up to 1,000; best around 100), recognized more reliably with language hints set. Available with every option on `gemini-transcribe-1`; on `gemini-3.5-transcribe` it is hidden while speaker labels or timestamps are on, since that API rejects the combination.
 - Language hints: Comma-separated BCP-47 codes such as `ko-KR, en-US`. Leave empty to detect the language automatically.
-- Speaker labels and timestamps limit a request to 30 minutes, and Free Tier keys are limited to 10,000 input tokens per minute (about 7 minutes of audio).
+- On `gemini-3.5-transcribe`, speaker labels and timestamps limit a request to 30 minutes. Free Tier keys are limited to 10,000 input tokens per minute (about 7 minutes of audio).
 
 Summary:
 

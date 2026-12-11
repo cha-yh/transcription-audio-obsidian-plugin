@@ -11,13 +11,114 @@ export type TranscriptionOptions = Pick<
   | "languageCodes"
 >;
 
+const MINUTE_MS = 60 * 1000;
+
+/** What one transcription model accepts, as its documentation states it. */
+interface TranscriptionModelLimits {
+  /** Whether a custom vocabulary may go with speaker labels or timestamps. */
+  vocabularyWithWordInfo: boolean;
+  /** Longest audio one request may carry while speakers are labeled. */
+  maxDiarizedRequestMs: number;
+  /** Longest audio one request may carry otherwise. */
+  maxRequestMs: number;
+}
+
 /**
- * The options that actually take effect, after the API's own rules:
- * smart mode cannot label speakers or time words, and a custom vocabulary
- * cannot be combined with either. The settings UI hides what this drops,
- * so a stored value the user cannot see never reaches a request.
+ * `gemini-3.5-transcribe` caps a request with labels or timestamps at 30
+ * minutes and rejects a vocabulary next to either. `gemini-transcribe-1`
+ * takes up to 8 hours and a vocabulary with both, but labels speakers only
+ * in recordings of 15 minutes or less.
  */
-export function effectiveTranscriptionOptions(options: TranscriptionOptions): {
+const MODEL_LIMITS: Record<string, TranscriptionModelLimits> = {
+  "gemini-3.5-transcribe": {
+    vocabularyWithWordInfo: false,
+    maxDiarizedRequestMs: 30 * MINUTE_MS,
+    maxRequestMs: 30 * MINUTE_MS,
+  },
+  "gemini-transcribe-1": {
+    vocabularyWithWordInfo: true,
+    maxDiarizedRequestMs: 15 * MINUTE_MS,
+    maxRequestMs: 8 * 60 * MINUTE_MS,
+  },
+};
+
+/** An unknown model is held to the strictest rules, those of the oldest. */
+function limitsFor(model: string): TranscriptionModelLimits {
+  return MODEL_LIMITS[model] ?? MODEL_LIMITS["gemini-3.5-transcribe"];
+}
+
+/** Whether the model labels speakers in chunks no longer than 15 minutes. */
+export function splitsForSpeakerLabels(model: string): boolean {
+  return limitsFor(model).maxDiarizedRequestMs < limitsFor(model).maxRequestMs;
+}
+
+/** Whether the model accepts a custom vocabulary with the given options. */
+export function allowsCustomVocabulary(
+  model: string,
+  options: Pick<
+    TranscriptionOptions,
+    "transcriptionMode" | "speakerDiarization" | "wordTimestamps"
+  >
+): boolean {
+  const smart = options.transcriptionMode === "smart";
+  const wordInfo =
+    !smart && (options.speakerDiarization || options.wordTimestamps);
+  return !wordInfo || limitsFor(model).vocabularyWithWordInfo;
+}
+
+/** How a decoded recording is cut before it is transcribed. */
+export interface ChunkingPlan {
+  /** Audio at least this long is planned into chunks; shorter goes whole. */
+  thresholdMs: number;
+  /** Longest chunk cut from one speech island. */
+  chunkDurationMs: number;
+  /**
+   * A trailing chunk shorter than this is folded into the one before it.
+   * Zero when the chunk length is a hard limit folding would break.
+   */
+  minTailMs?: number;
+}
+
+/**
+ * Recordings of 30 minutes or more are always planned, so long silences are
+ * skipped on every model. What differs is how far each speech island is cut:
+ * `gemini-3.5-transcribe` into 20-minute chunks, `gemini-transcribe-1` not at
+ * all — unless it labels speakers, which it only does 15 minutes at a time.
+ */
+export function chunkingPlanFor(
+  model: string,
+  options: TranscriptionOptions
+): ChunkingPlan {
+  const limits = limitsFor(model);
+  const speakers = effectiveTranscriptionOptions(
+    options,
+    model
+  ).speakerDiarization;
+
+  if (speakers && limits.maxDiarizedRequestMs < limits.maxRequestMs) {
+    return {
+      thresholdMs: limits.maxDiarizedRequestMs,
+      chunkDurationMs: limits.maxDiarizedRequestMs,
+      minTailMs: 0,
+    };
+  }
+  if (limits.maxRequestMs > 30 * MINUTE_MS) {
+    return { thresholdMs: 30 * MINUTE_MS, chunkDurationMs: limits.maxRequestMs };
+  }
+  return { thresholdMs: 30 * MINUTE_MS, chunkDurationMs: 20 * MINUTE_MS };
+}
+
+/**
+ * The options that actually take effect, after the model's own rules:
+ * smart mode cannot label speakers or time words, and on
+ * `gemini-3.5-transcribe` a custom vocabulary cannot be combined with
+ * either. The settings UI hides what this drops, so a stored value the user
+ * cannot see never reaches a request.
+ */
+export function effectiveTranscriptionOptions(
+  options: TranscriptionOptions,
+  model: string
+): {
   smart: boolean;
   speakerDiarization: boolean;
   wordTimestamps: boolean;
@@ -27,13 +128,12 @@ export function effectiveTranscriptionOptions(options: TranscriptionOptions): {
   const smart = options.transcriptionMode === "smart";
   const speakerDiarization = !smart && options.speakerDiarization;
   const wordTimestamps = !smart && options.wordTimestamps;
-  const vocabularyAllowed = !speakerDiarization && !wordTimestamps;
 
   return {
     smart,
     speakerDiarization,
     wordTimestamps,
-    customVocabulary: vocabularyAllowed
+    customVocabulary: allowsCustomVocabulary(model, options)
       ? parseList(options.customVocabulary, /\n/).slice(
           0,
           MAX_CUSTOM_VOCABULARY_TERMS
@@ -57,9 +157,10 @@ function parseList(value: string, separator: RegExp): string[] {
  * option is at the API's default and the field can be left out.
  */
 export function buildTranscriptionGenerationConfig(
-  options: TranscriptionOptions
+  options: TranscriptionOptions,
+  model: string
 ): Record<string, unknown> | undefined {
-  const effective = effectiveTranscriptionOptions(options);
+  const effective = effectiveTranscriptionOptions(options, model);
   const config: Record<string, unknown> = {};
 
   if (effective.languageCodes.length > 0) {

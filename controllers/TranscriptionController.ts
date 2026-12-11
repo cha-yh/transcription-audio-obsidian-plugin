@@ -22,7 +22,11 @@ import {
 import { progressBus } from "../_base/utils/progressBus";
 import { toBlob } from "../_base/utils/blob";
 import { runWithConcurrency } from "../_base/utils/concurrency";
-import { TranscriptionOptions } from "../_base/services/transcription/transcriptionConfig";
+import {
+  ChunkingPlan,
+  chunkingPlanFor,
+  TranscriptionOptions,
+} from "../_base/services/transcription/transcriptionConfig";
 import {
   CHUNK_FAILED_PREFIX,
   CHUNK_PENDING_PREFIX,
@@ -53,10 +57,18 @@ const RETRY_WAIT_TIMEOUT_MS = 10 * 60 * 1000;
  * Gemini rate limit in a burst — one quota error cancels the whole run.
  */
 const MAX_CONCURRENT_CHUNKS = 4;
-/** Decoded audio shorter than this goes up whole instead of being cut. */
-const CHUNK_THRESHOLD_MS = 30 * 60 * 1000;
-/** Segment length used when decoded audio is long enough to cut. */
-const CHUNK_DURATION_MS = 20 * 60 * 1000;
+/** The shortest wait for one transcription request. */
+const MIN_TRANSCRIPTION_TIMEOUT_MS = 6 * 60 * 1000;
+
+/**
+ * How long one transcription request may take. Six minutes covered every
+ * request while none was longer than 30 minutes of audio; a model that takes
+ * a whole speech island at once can be sent hours, so the wait grows with the
+ * audio past that point.
+ */
+function transcriptionTimeoutMs(audioMs: number | null): number {
+  return Math.max(MIN_TRANSCRIPTION_TIMEOUT_MS, Math.ceil((audioMs ?? 0) / 4));
+}
 function formatStamp(ms: number): string {
   const total = Math.floor(ms / 1000);
   const h = Math.floor(total / 3600);
@@ -256,9 +268,10 @@ export class TranscriptionController {
   private planChunks(
     wavBuffer: ArrayBuffer,
     totalMs: number,
-    chunkDurationMs: number,
+    chunking: ChunkingPlan,
     overlapMs: number
   ): PlannedChunk[] {
+    const { chunkDurationMs, minTailMs } = chunking;
     let plan: PlannedChunk[];
     let ratioFor: (chunk: PlannedChunk) => number = () => 0;
     let buckets: number[] = [];
@@ -270,6 +283,7 @@ export class TranscriptionController {
         islands,
         chunkDurationMs,
         overlapMs,
+        minTailMs,
       });
       ratioFor = (chunk) =>
         speechRatioInRange(activity, chunk.startMs, chunk.endMs);
@@ -295,6 +309,7 @@ export class TranscriptionController {
         totalMs,
         chunkDurationMs,
         overlapMs,
+        minTailMs,
       }).map((range) => ({ ...range, skipped: false }));
     }
 
@@ -577,6 +592,10 @@ export class TranscriptionController {
             // request would be, so it is cut regardless of length. Anything
             // decoded is cut by speech-aware duration, and only once it is long
             // enough to be worth cutting. Everything after this point is shared.
+            const chunking = chunkingPlanFor(
+              transcriptionModel,
+              transcriptionOptions
+            );
             let chunkPlan: PlannedChunk[] | null = null;
             if (wavBuffer !== null && totalMs !== null) {
               if (sourceHeader !== null) {
@@ -589,20 +608,15 @@ export class TranscriptionController {
                   overlapMs: 1500,
                 }).map((range) => ({ ...range, skipped: false }));
                 this.publishSpeechProfile(wavBuffer, chunkPlan, totalMs);
-              } else if (totalMs >= CHUNK_THRESHOLD_MS) {
-                chunkPlan = this.planChunks(
-                  wavBuffer,
-                  totalMs,
-                  CHUNK_DURATION_MS,
-                  1500
-                );
+              } else if (totalMs >= chunking.thresholdMs) {
+                chunkPlan = this.planChunks(wavBuffer, totalMs, chunking, 1500);
               }
             }
 
             // No plan, or a plan with no ranges, means there is nothing to cut
             // and the file goes up whole.
             if (chunkPlan === null || chunkPlan.length === 0) {
-              // Under 30 minutes: single request with original file.
+              // Too short to plan: single request with original file.
               // No chunk ranges to report, but the profile is still useful.
               if (wavBuffer !== null && totalMs !== null) {
                 this.publishSpeechProfile(wavBuffer, [], totalMs);
@@ -639,7 +653,7 @@ export class TranscriptionController {
                   },
                   transcriptionModel,
                   transcriptionOptions,
-                  6 * 60 * 1000,
+                  transcriptionTimeoutMs(totalMs),
                   () => {
                     progressBus.publish({ stage: "file-upload-start" });
                   },
@@ -1767,7 +1781,7 @@ export class TranscriptionController {
         { kind: "upload", blob: chunkBlob, mimeType: "audio/wav" },
         model,
         transcriptionOptions,
-        6 * 60 * 1000,
+        transcriptionTimeoutMs(c.endMs - c.startMs),
         () => {
           progressBus.publish({ stage: "file-upload-start", ...chunkContext });
         },
@@ -2195,7 +2209,7 @@ export class TranscriptionController {
         audio,
         session.model,
         session.transcriptionOptions,
-        6 * 60 * 1000,
+        transcriptionTimeoutMs(range.endMs - range.startMs),
         () => {
           progressBus.publish({ stage: "file-upload-start", ...chunkContext });
         },
